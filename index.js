@@ -23,7 +23,7 @@
 /* Main bot container */
 #bot {
   all: revert;
-  width: 1000px;
+  width: 1220px;
   font-size: 12px !important;
   text-align: left;
   background: #313335;
@@ -247,6 +247,41 @@
   padding: 2px 4px;
   text-align: center;
   margin: 0; /* Reset margin */
+}
+
+.automation-menu {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: #1e2022;
+  border-bottom: 1px solid #1e2022;
+}
+
+.automation-menu label {
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.automation-menu input[type="number"] {
+  all: revert;
+  width: 72px;
+  background: #2d2f31 !important;
+  color: #fff;
+  border: 1px solid #3a3c3e;
+  border-radius: 3px;
+  padding: 2px 4px;
+  font-size: 11px;
+  height: 22px;
+}
+
+.automation-reset-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 /* Fast mode positioning */
@@ -678,6 +713,18 @@
 #bot.light-theme .bot-menu2 {
     background: #e8e8e8 !important;
     border-bottom: 1px solid #ccc !important;
+}
+
+#bot.light-theme .automation-menu {
+    background: #efefef !important;
+    border-bottom: 1px solid #ccc !important;
+    color: #000 !important;
+}
+
+#bot.light-theme .automation-menu input[type="number"] {
+    background: #ffffff !important;
+    color: #000 !important;
+    border: 1px solid #bbb !important;
 }
 
 #bot.light-theme #botControlMenu {
@@ -1263,7 +1310,7 @@
         <span>API:</span>
         <input type="password" id="tokenkey" value="" placeholder="API key">
         <span>Records</span>
-        <input type="number" id="botMaxRows" value="20" style="width: 50px;">
+        <input type="number" id="botMaxRows" value="200" style="width: 60px;">
 		<div class="fastmode">Light:
           <label class="switch">
             <input id="themeChange" type="checkbox">
@@ -1313,6 +1360,31 @@
             <button class="btn-grad" id="showConsolePopup">Show UI</button>
           </span>
         </center>
+      </div>
+      <div class="automation-menu">
+        <label>Stop after
+          <input type="number" id="botGameLimit" min="0" value="0">
+          bets
+        </label>
+        <label>Auto reset every
+          <input type="number" id="autoResetEvery" min="0" value="0">
+          bets
+        </label>
+        <span class="automation-reset-actions">
+          <label><input type="checkbox" id="autoResetStats">Stats</label>
+          <label><input type="checkbox" id="autoResetChart">Chart</label>
+          <label><input type="checkbox" id="autoResetHistory">History</label>
+          <label><input type="checkbox" id="autoResetLog">Log</label>
+          <label><input type="checkbox" id="autoResetSeed">Seed</label>
+          <label><input type="checkbox" id="autoResetAll">All</label>
+        </span>
+        <label>Auto pause every
+          <input type="number" id="autoStopEvery" min="0" value="0">
+          bets
+        </label>
+        <label>Resume after (ms)
+          <input type="number" id="autoResumeDelay" min="0" value="1000">
+        </label>
       </div>
 
 <div class="bot-stats-container">
@@ -3039,6 +3111,10 @@ let connectionTimeout = [];
 
 const reconnectDelay = 10000;
 let pingInterval = null;
+let autoResumeTimeout = null;
+let autoState = {
+  gameLimitReached: false
+};
 
 
     const themeSwitch = document.getElementById('themeChange');
@@ -11603,6 +11679,7 @@ function updateChart() {
     if (dps[dps.length - 2]) dps[dps.length - 2].lineColor = color;
     if (dps.length > 100) dps.shift();
     chart.render();
+	maybeRunAutoActions();
 }
 
 
@@ -11615,27 +11692,11 @@ function resetChart() {
 function log(val){
 	document.getElementById("botLog").value  += val + "\n"
 	document.getElementById("botLog").scrollTop = document.getElementById("botLog").scrollHeight 
-	var text = $("#botLog").val();   
-	var lines = text.split(/\r|\r\n|\n/);
-	var count = lines.length;
-	if(parseInt(count) > 200){
-		$('#botLog').val(function(_, val){    
-			return val.split('\n').slice(1).join('\n');
-		});
-	}
 }
 
 function logSim(val){
 	document.getElementById("botSimLog").value  += val + "\n"
 	document.getElementById("botSimLog").scrollTop = document.getElementById("botSimLog").scrollHeight 
-	var text = $("#botSimLog").val();   
-	var lines = text.split(/\r|\r\n|\n/);
-	var count = lines.length;
-	if(parseInt(count) > 200){
-		$('#botSimLog').val(function(_, val){    
-			return val.split('\n').slice(1).join('\n');
-		});
-	}
 }
 
 function deleteLogs(){
@@ -14026,6 +14087,8 @@ function stop(){
 	  clearTimeout(timeouts[i]);
 	}
 	timeouts = [];
+	clearTimeout(autoResumeTimeout);
+	autoResumeTimeout = null;
 	//dobet = function(){}
 }
 
@@ -14034,6 +14097,52 @@ function resetAll(){
  resetChart();
  deleteTable();
  deleteLogs();
+}
+
+function getPositiveIntValue(id) {
+	const el = document.getElementById(id);
+	if (!el) return 0;
+	const val = parseInt(el.value, 10);
+	return Number.isFinite(val) && val > 0 ? val : 0;
+}
+
+function maybeRunAutoActions() {
+	if (!running) return;
+
+	const gameLimit = getPositiveIntValue("botGameLimit");
+	if (!autoState.gameLimitReached && gameLimit > 0 && betcount >= gameLimit) {
+		autoState.gameLimitReached = true;
+		log(`Auto stop: game limit ${gameLimit} reached.`);
+		stop();
+		return;
+	}
+
+	const autoResetEvery = getPositiveIntValue("autoResetEvery");
+	if (autoResetEvery > 0 && betcount > 0 && betcount % autoResetEvery === 0) {
+		if (document.getElementById("autoResetAll").checked) {
+			resetAll();
+			log(`Auto action: reset all on bet ${betcount}.`);
+		} else {
+			if (document.getElementById("autoResetStats").checked) resetstats();
+			if (document.getElementById("autoResetChart").checked) resetChart();
+			if (document.getElementById("autoResetHistory").checked) deleteTable();
+			if (document.getElementById("autoResetLog").checked) deleteLogs();
+			if (document.getElementById("autoResetSeed").checked) resetseed();
+			log(`Auto action: selected resets on bet ${betcount}.`);
+		}
+	}
+
+	const autoStopEvery = getPositiveIntValue("autoStopEvery");
+	if (autoStopEvery > 0 && betcount > 0 && betcount % autoStopEvery === 0) {
+		const delayMs = Math.max(0, parseInt(document.getElementById("autoResumeDelay")?.value || "0", 10) || 0);
+		log(`Auto pause: stopped on bet ${betcount}, resume in ${delayMs}ms.`);
+		stop();
+		clearTimeout(autoResumeTimeout);
+		autoResumeTimeout = setTimeout(() => {
+			if (getPositiveIntValue("botGameLimit") > 0 && betcount >= getPositiveIntValue("botGameLimit")) return;
+			start();
+		}, delayMs);
+	}
 }
 
 function payouted(condition, target, edge, maxroll) {
@@ -14686,6 +14795,7 @@ function sendLua() {
 
 function start(){
 		manualhilo = false;
+		autoState.gameLimitReached = false;
 		running = true; cashout_done = false; countTime(); 
 		fastmode = document.getElementById('speedChange').checked;
 		mirror = document.getElementById("mirrors").value;
